@@ -5,10 +5,12 @@
 [![reward](https://make.fun/badge/u-hamsyh-shortest-path-blitz-fastest-solver-wins-2c8a95d6/DullVentura/make-fun-shortest-path-blitz-2c8a95d6/reward.svg)](https://make.fun/bounty/u-hamsyh-shortest-path-blitz-fastest-solver-wins-2c8a95d6?utm_source=github&utm_medium=readme&utm_campaign=u-hamsyh-shortest-path-blitz-fastest-solver-wins-2c8a95d6)
 
 Exact shortest-path solver for large sparse directed graphs: packed-edge
-adjacency, one search per distinct source with early stop at settled
-targets, Dial buckets for small weights, chain walking on chain-like
-graphs, and deduplication of repeated query pairs. All arithmetic is
-exact integer arithmetic.
+adjacency, one search per distinct source, a Kahn peel that scans the
+DAG prefix in peel order, heap bypass for indegree-one and
+outdegree-one nodes in the cyclic core, bucket label-correcting search
+when few nodes are bypassable, Dial buckets for small weights, and
+deduplication of repeated query pairs. All arithmetic is exact integer
+arithmetic.
 
 ## Run it
 
