@@ -1,44 +1,52 @@
 """Shortest Path Blitz solver.
 
-Queries are grouped by source.  A Kahn peel separates the DAG prefix
-(nodes whose predecessors are all in the prefix) from the cyclic core:
-prefix distances are a single scan in peel order, and only core nodes
-enter Dijkstra's heap.  Inside the core, a node with indegree one is
-final as soon as its sole predecessor settles, so it is relaxed from a
-stack instead of the heap, and a non-target node with outdegree one is
-contracted into its sole outgoing edge.  When few nodes are bypassable,
-a bucket label-correcting search (bucket width near the median edge
-weight) replaces the heap; small integer weights use Dial buckets.
-With very many queries from one source the search runs to exhaustion
-without target marking, since the last target settles near the end
-anyway.  Many-source cases use plain per-source Dijkstra with a
-touched-list reset.  Exact integer arithmetic throughout, so answers
-past 2**53 stay exact.
+Queries are grouped by source.  When the distinct query pairs are few
+(repeated pairs, or many sources asking about one target each), each
+pair is answered by a bidirectional Dijkstra over forward and reverse
+adjacency instead of a whole per-source search.  Otherwise a Kahn
+peel separates the DAG prefix (nodes whose predecessors are all in
+the prefix) from the cyclic core: prefix distances are a single scan
+in peel order, and only core nodes enter Dijkstra's heap.  Inside the
+core, a node with indegree one is final as soon as its sole
+predecessor settles, so it is relaxed from a stack instead of the
+heap, and a non-target node with outdegree one is contracted into
+its sole outgoing edge.  When few nodes are bypassable, a bucket
+label-correcting search (bucket width near the median edge weight)
+replaces the heap.  Small integer weights
+use Dial buckets.  With very many queries from one source the search
+runs to exhaustion without target marking, since the last target
+settles near the end anyway.  Many-source cases that are not
+bidirectional use plain per-source Dijkstra with a touched-list
+reset.  Exact integer arithmetic throughout, so answers past 2**53
+stay exact.
 """
 
 import os
+from _json import make_scanner
 
 INF = 1 << 62
 MASK = 32767
 _table = bytes.maketrans(b" \n", b",,")
 
 
+class _ScanCtx:
+    object_hook = None
+    parse_int = int
+    parse_float = float
+    parse_constant = None
+    strict = True
+    object_pairs_hook = None
+    memo = {}
+
+
+_scan = make_scanner(_ScanCtx())
+
+
 def parse(data):
     if len(data) < 8192:
         return list(map(int, data.split()))
-    from _json import make_scanner
-
-    class ScanCtx:
-        object_hook = None
-        parse_int = int
-        parse_float = float
-        parse_constant = None
-        strict = True
-        object_pairs_hook = None
-        memo = {}
-
     text = b"[" + data[:-1].translate(_table) + b"]"
-    return make_scanner(ScanCtx())(text.decode(), 0)[0]
+    return _scan(text.decode(), 0)[0]
 
 
 def solve(data):
@@ -54,7 +62,20 @@ def solve(data):
         ) + "\n"
 
     # Group queries by source first: the regime depends on source count.
-    if q >= 20000:
+    dedup_pairs = None
+    if q >= 20000 and len(set(zip(sources[:2000], targets[:2000]))) <= 128:
+        # Few distinct pairs among very many queries: a set of pairs
+        # is cheaper than packing every query into a key.
+        keys = None
+        dedup_pairs = list(set(zip(sources, targets)))
+        groups = {}
+        for s, t in dedup_pairs:
+            try:
+                groups[s].append(t)
+            except KeyError:
+                groups[s] = [t]
+        dedup = True
+    elif q >= 20000:
         from itertools import repeat
         from operator import lshift, or_
 
@@ -80,7 +101,122 @@ def solve(data):
         dedup = False
     many = len(groups) > 16
 
-    max_w = max(a[5:edge_end:3], default=0)
+    # Bidirectional search wins when distinct pairs are few compared
+    # with the graph (repeated pairs) or each source asks about very
+    # few targets (many small graphs): a per-source search would
+    # settle most of a component to answer a single query.
+    pairs = None
+    if dedup:
+        if dedup_pairs is not None:
+            distinct = len(dedup_pairs)
+        else:
+            distinct = sum(len(group) for group in groups.values())
+        if distinct <= 64 or (
+            distinct <= m // 20 and distinct <= 2 * len(groups)
+        ):
+            pairs = dedup_pairs or [
+                (s, t) for s, group in groups.items() for t in group
+            ]
+    elif q <= m // 20 and q <= 2 * len(groups):
+        pairs = list(dict.fromkeys(zip(sources, targets)))
+    if pairs is not None:
+        from _heapq import heappop, heappush
+
+        adj = [[] for _ in range(n)]
+        radj = [[] for _ in range(n)]
+        for u, v, w in zip(a[3:edge_end:3], a[4:edge_end:3], a[5:edge_end:3]):
+            adj[u].append((w << 15) | v)
+            radj[v].append((w << 15) | u)
+        del a
+        dist_f = [INF] * n
+        dist_r = [INF] * n
+        found = {}
+        for s, t in pairs:
+            if s == t:
+                found[(s, t)] = 0
+                continue
+            touched_f = [s]
+            touched_r = [t]
+            dist_f[s] = 0
+            dist_r[t] = 0
+            heap_f = [s]
+            heap_r = [t]
+            mu = INF
+            while heap_f and heap_r:
+                if (heap_f[0] >> 15) <= (heap_r[0] >> 15):
+                    x = heappop(heap_f)
+                    u = x & MASK
+                    d = x >> 15
+                    if d != dist_f[u]:
+                        continue
+                    if d + (heap_r[0] >> 15) >= mu:
+                        break
+                    other = dist_r[u]
+                    if other != INF and d + other < mu:
+                        mu = d + other
+                    for e in adj[u]:
+                        v = e & MASK
+                        nd = d + (e >> 15)
+                        if nd < dist_f[v]:
+                            if dist_f[v] == INF:
+                                touched_f.append(v)
+                            dist_f[v] = nd
+                            if adj[v]:
+                                heappush(heap_f, (nd << 15) | v)
+                            other = dist_r[v]
+                            if other != INF and nd + other < mu:
+                                mu = nd + other
+                else:
+                    x = heappop(heap_r)
+                    u = x & MASK
+                    d = x >> 15
+                    if d != dist_r[u]:
+                        continue
+                    if d + (heap_f[0] >> 15) >= mu:
+                        break
+                    other = dist_f[u]
+                    if other != INF and d + other < mu:
+                        mu = d + other
+                    for e in radj[u]:
+                        v = e & MASK
+                        nd = d + (e >> 15)
+                        if nd < dist_r[v]:
+                            if dist_r[v] == INF:
+                                touched_r.append(v)
+                            dist_r[v] = nd
+                            if radj[v]:
+                                heappush(heap_r, (nd << 15) | v)
+                            other = dist_f[v]
+                            if other != INF and nd + other < mu:
+                                mu = nd + other
+            found[(s, t)] = mu if mu != INF else -1
+            for v in touched_f:
+                dist_f[v] = INF
+            for v in touched_r:
+                dist_r[v] = INF
+        if dedup and keys is not None:
+            answers = {
+                (s << 15) | t: str(d) for (s, t), d in found.items()
+            }
+            return "\n".join(map(answers.__getitem__, keys)) + "\n"
+        if dedup:
+            answers = {pair: str(d) for pair, d in found.items()}
+            return (
+                "\n".join(map(answers.__getitem__, zip(sources, targets)))
+                + "\n"
+            )
+        return "\n".join(
+            [str(found[pair]) for pair in zip(sources, targets)]
+        ) + "\n"
+
+    sample = sorted(a[5:edge_end:2991])
+    med_w = sample[len(sample) // 2] if sample else 0
+    # Dial only needs to know whether every weight is small; a large
+    # sampled weight settles that without scanning all weights.
+    if sample and sample[-1] <= 64:
+        max_w = max(a[5:edge_end:3], default=0)
+    else:
+        max_w = sample[-1] if sample else 0
     use_dial = max_w <= 64 and m > n
     adj = [[] for _ in range(n)]
     if many or use_dial:
@@ -92,9 +228,9 @@ def solve(data):
         for u, v, w in zip(a[3:edge_end:3], a[4:edge_end:3], a[5:edge_end:3]):
             adj[u].append((w << 15) | v)
             indeg[v] += 1
-    sample = sorted(a[5:edge_end:2991])
-    med_w = sample[len(sample) // 2] if sample else 0
-    del a, sources, targets, sample
+    del a, sample
+    if not (dedup and keys is None):
+        del sources, targets
 
     from _heapq import heappop, heappush
 
@@ -138,12 +274,11 @@ def solve(data):
                                 if nd < dist_local[v]:
                                     dist_local[v] = nd
                                     if adj_local[v]:
-                                        bucket = buckets.get(nd)
-                                        if bucket is None:
+                                        try:
+                                            buckets[nd].append(v)
+                                        except KeyError:
                                             buckets[nd] = [v]
                                             heappush(heap, nd)
-                                        else:
-                                            bucket.append(v)
                 elif use_dial:
                     buckets = {0: [s]}
                     heap = [0]
@@ -165,12 +300,11 @@ def solve(data):
                                         touched.append(v)
                                     dist_local[v] = nd
                                     if adj_local[v] or mark_local[v]:
-                                        bucket = buckets.get(nd)
-                                        if bucket is None:
+                                        try:
+                                            buckets[nd].append(v)
+                                        except KeyError:
                                             buckets[nd] = [v]
                                             heappush(heap, nd)
-                                        else:
-                                            bucket.append(v)
                 else:
                     heap = [s]
                     while heap and remaining:
@@ -331,16 +465,15 @@ def solve(data):
                                 break
                         elif adj_local[v]:
                             heappush(heap, (nd << 15) | v)
-            elif remaining and nomark:
+            elif remaining and bucket_mode:
                 shift = bucket_shift
                 buckets = {}
                 for v in seeds:
                     bk = dist_local[v] >> shift
-                    bucket = buckets.get(bk)
-                    if bucket is None:
+                    try:
+                        buckets[bk].append(v)
+                    except KeyError:
                         buckets[bk] = [v]
-                    else:
-                        bucket.append(v)
                 heap = list(buckets)
                 from _heapq import heapify
 
@@ -360,12 +493,11 @@ def solve(data):
                                 dist_local[v] = nd
                                 if adj_local[v]:
                                     nb = nd >> shift
-                                    bucket = buckets.get(nb)
-                                    if bucket is None:
+                                    try:
+                                        buckets[nb].append(v)
+                                    except KeyError:
                                         buckets[nb] = [v]
                                         heappush(heap, nb)
-                                    else:
-                                        bucket.append(v)
             elif remaining and bypass:
                 stack_local = []
                 done = False
@@ -453,13 +585,23 @@ def solve(data):
         answers = {}
         for s, group in groups.items():
             dist_local, touched = search(s, group)
-            base = s << 15
-            for t in group:
-                d = dist_local[t]
-                answers[base | t] = str(d) if d != INF else "-1"
+            if keys is None:
+                for t in group:
+                    d = dist_local[t]
+                    answers[(s, t)] = str(d) if d != INF else "-1"
+            else:
+                base = s << 15
+                for t in group:
+                    d = dist_local[t]
+                    answers[base | t] = str(d) if d != INF else "-1"
             if touched:
                 for v in touched:
                     dist[v] = INF
+        if keys is None:
+            return (
+                "\n".join(map(answers.__getitem__, zip(sources, targets)))
+                + "\n"
+            )
         return "\n".join(map(answers.__getitem__, keys)) + "\n"
 
     answers = [0] * q
