@@ -12,7 +12,8 @@ weight) replaces the heap; small integer weights use Dial buckets.
 With very many queries from one source the search runs to exhaustion
 without target marking, since the last target settles near the end
 anyway.  Many-source cases use plain per-source Dijkstra with a
-touched-list reset.  Exact integer arithmetic throughout.
+touched-list reset.  Exact integer arithmetic throughout, so answers
+past 2**53 stay exact.
 """
 
 import os
